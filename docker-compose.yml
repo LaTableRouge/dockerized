@@ -1,0 +1,96 @@
+services:
+  traefik:
+    image: traefik:3.6.1
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/traefik.yml:/traefik.yml
+      - ./letsencrypt/acme.json:/acme.json
+      - /var/run/docker.sock:/var/run/docker.sock
+    container_name: traefik.lh
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.http.address=:80"
+      - "--entrypoints.https.address=:443"
+      - "--certificatesresolvers.sslresolver.acme.httpchallenge=true"
+      - "--certificatesresolvers.sslresolver.acme.httpchallenge.entrypoint=http"
+      - "--certificatesresolvers.sslresolver.acme.email=admin@example.com"
+      - "--certificatesresolvers.sslresolver.acme.storage=/letsencrypt/acme.json"
+    networks:
+      traefik:
+        aliases:
+          - local.maildev.fr
+    labels:
+      - traefik.http.routers.traefik-http.rule=Host(`traefik.lh`)
+      - traefik.http.routers.traefik-http.entrypoints=http
+      - traefik.http.routers.traefik-http.middlewares=redirect
+      - traefik.http.routers.traefik-https.rule=Host(`traefik.lh`)
+      - traefik.http.routers.traefik-https.entrypoints=https
+      - traefik.http.routers.traefik-https.tls=true
+      - traefik.http.routers.traefik-http.service=api@internal
+      - traefik.http.routers.traefik-https.service=api@internal
+      - traefik.http.middlewares.redirect.redirectscheme.scheme=http
+
+  maildev:
+    container_name: dockerize_maildev
+    image: maildev/maildev
+    command: bin/maildev --web 1080 --smtp 25 --hide-extensions STARTTLS
+    restart: unless-stopped
+    ports:
+      - "25:25"
+    environment:
+      MAILDEV_IP: "::"
+    depends_on:
+      - traefik
+    networks:
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.maildev.rule=Host(`local.maildev.fr`)"
+      - "traefik.http.routers.maildev.entrypoints=http"
+      - "traefik.http.services.maildev.loadbalancer.server.port=1080"
+
+  mariadb:
+    container_name: dockerize_mariadb
+    image: mariadb
+    restart: unless-stopped
+    depends_on:
+      - traefik
+    ports:
+      - "3317:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+    volumes:
+      - mysql_data:/var/lib/mysql:delegated
+    networks:
+      - traefik
+    healthcheck:
+      test: "mysqladmin ping -h localhost -uroot -proot"
+      interval: 10s
+      retries: 5
+
+  redis:
+    container_name: redis-master
+    image: redis:3.2.10
+    restart: unless-stopped
+    networks:
+      - traefik
+    ports:
+      - 6379:6379
+    volumes:
+      - redis_data:/var/lib/redis
+      - redis_data:/data
+
+networks:
+  traefik:
+    name: traefik
+
+volumes:
+  mysql_data:
+    driver: local
+  redis_data:
+    driver: local
